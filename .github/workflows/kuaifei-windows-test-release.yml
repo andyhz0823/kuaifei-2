@@ -21,7 +21,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout test branch
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Set release metadata
         id: metadata
