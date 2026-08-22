@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:dio_smart_retry/dio_smart_retry.dart';
 import 'package:hiddify/core/http_client/kuaifei_origin.dart';
+import 'package:hiddify/core/http_client/windows_subscription_downloader.dart';
 import 'package:hiddify/features/auth/data/login_doh_resolver.dart';
 import 'package:hiddify/utils/custom_loggers.dart';
 
@@ -20,12 +21,9 @@ class DioHttpClient with InfraLogger {
   final Map<String, Dio> _dio = {};
   late final Dio _mappedDio;
   late final LoginDohResolver _dohResolver;
+  final _windowsSubscriptionDownloader = const WindowsSubscriptionDownloader();
 
-  DioHttpClient({
-    required Duration timeout,
-    required this.userAgent,
-    required bool debug,
-  }) {
+  DioHttpClient({required Duration timeout, required this.userAgent, required bool debug}) {
     _dohResolver = LoginDohResolver(timeout: const Duration(seconds: 2));
     for (final mode in ['proxy', 'direct', 'both']) {
       _dio[mode] = Dio(
@@ -141,8 +139,46 @@ class DioHttpClient with InfraLogger {
       request: () => _mappedDio.download(url, path, cancelToken: cancelToken, options: options),
     );
     if (mappedResponse != null) return mappedResponse;
-    return _dio[await _transportMode(proxyOnly)]!.download(url, path, cancelToken: cancelToken, options: options);
+
+    try {
+      return await _dio[await _transportMode(proxyOnly)]!.download(
+        url,
+        path,
+        cancelToken: cancelToken,
+        options: options,
+      );
+    } catch (error, stackTrace) {
+      if (_isCancelled(error)) rethrow;
+      if (_statusCode(error) == 403 && !proxyOnly && Platform.isWindows) {
+        loggy.warning(
+          'Direct subscription download returned HTTP 403; trying Windows direct fallback for ${_safeHost(url)}',
+        );
+        final fallback = await _windowsSubscriptionDownloader.download(
+          url: url,
+          savePath: path,
+          userAgent: userAgent ?? this.userAgent,
+          timeout: const Duration(seconds: 15),
+        );
+        if (fallback?.ok == true) {
+          final requestOptions = RequestOptions(path: url, method: 'GET', headers: options.headers);
+          return Response(
+            requestOptions: requestOptions,
+            statusCode: fallback!.statusCode,
+            headers: Headers.fromMap(fallback.headers),
+          );
+        }
+        loggy.warning(
+          'Windows direct subscription fallback failed for ${_safeHost(url)}'
+          '${fallback?.statusCode == null ? '' : ' with HTTP ${fallback!.statusCode}'}',
+        );
+      }
+      Error.throwWithStackTrace(error, stackTrace);
+    }
   }
+
+  int? _statusCode(Object error) => error is DioException ? error.response?.statusCode : null;
+
+  String _safeHost(String url) => Uri.tryParse(url.trim())?.host ?? '<invalid-url>';
 
   Future<String> _transportMode(bool proxyOnly) async {
     if (proxyOnly) return 'proxy';
