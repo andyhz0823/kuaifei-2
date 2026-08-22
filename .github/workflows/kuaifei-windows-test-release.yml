@@ -91,6 +91,7 @@ jobs:
         with:
           tag_name: ${{ steps.metadata.outputs.tag }}
           name: Kuaifei Windows test ${{ steps.metadata.outputs.tag }}
+          draft: true
           prerelease: true
           generate_release_notes: false
           body: |
@@ -100,3 +101,25 @@ jobs:
 
             This is a test release only. It does not update the production update server. The Windows artifacts are not Authenticode-signed by this workflow.
           files: out/*
+
+      - name: Publish test prerelease
+        uses: actions/github-script@v7
+        env:
+          TAG_NAME: ${{ steps.metadata.outputs.tag }}
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const tag = process.env.TAG_NAME;
+            const release = await github.rest.repos.getReleaseByTag({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag,
+            });
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: release.data.id,
+              draft: false,
+              prerelease: true,
+            });
+            core.info(`Published prerelease ${tag} with ${release.data.assets.length} assets.`);
