@@ -49,6 +49,33 @@ class WindowsSubscriptionDownloader {
     required String userAgent,
     required int timeoutMilliseconds,
   }) {
+    // Some subscription gateways select the response format and access policy
+    // from the client User-Agent. Keep the caller's UA first, then retry only
+    // compatible client identities. This remains a direct WinHTTP request;
+    // no local proxy is started or consulted.
+    final requestedAgent = _sanitizeHeaderValue(userAgent.isEmpty ? 'Kuaifei subscription downloader' : userAgent);
+    final agents = <String>{requestedAgent, 'v2rayN/7.0', 'ClashMeta/1.0', 'sing-box/1.0'};
+
+    Map<String, Object?>? lastResult;
+    for (final agent in agents) {
+      final result = _downloadInWorkerOnce(
+        url: url,
+        savePath: savePath,
+        userAgent: agent,
+        timeoutMilliseconds: timeoutMilliseconds,
+      );
+      lastResult = result;
+      if (result['ok'] == true || result['statusCode'] != 403) return result;
+    }
+    return lastResult ?? {'ok': false, 'error': 'No compatible User-Agent was available.'};
+  }
+
+  static Map<String, Object?> _downloadInWorkerOnce({
+    required String url,
+    required String savePath,
+    required String userAgent,
+    required int timeoutMilliseconds,
+  }) {
     final uri = Uri.parse(url);
     if (!uri.isScheme('http') && !uri.isScheme('https')) {
       return {'ok': false, 'error': 'Only HTTP(S) subscription URLs are supported.'};
@@ -73,7 +100,8 @@ class WindowsSubscriptionDownloader {
       request = api.openRequest(connection, 'GET', target, secure: uri.isScheme('https'));
       if (request == nullptr) return _lastError('WinHttpOpenRequest');
 
-      const compatibilityHeaders = 'Accept: */*\r\nAccept-Encoding: identity\r\nCache-Control: no-cache\r\n';
+      final compatibilityHeaders =
+          'User-Agent: $agent\r\nAccept: */*\r\nAccept-Encoding: identity\r\nCache-Control: no-cache\r\n';
       if (!api.sendRequest(request, compatibilityHeaders)) return _lastError('WinHttpSendRequest');
       if (!api.receiveResponse(request)) return _lastError('WinHttpReceiveResponse');
 
@@ -233,13 +261,14 @@ class _WinHttpApi {
     final size = calloc<Uint32>()..value = sizeOf<Uint32>();
     try {
       if (_winHttpQueryHeaders(
-        request,
-        WindowsSubscriptionDownloader._queryStatusCode | WindowsSubscriptionDownloader._queryFlagNumber,
-        nullptr,
-        status.cast(),
-        size,
-        nullptr,
-      ) == 0) {
+            request,
+            WindowsSubscriptionDownloader._queryStatusCode | WindowsSubscriptionDownloader._queryFlagNumber,
+            nullptr,
+            status.cast(),
+            size,
+            nullptr,
+          ) ==
+          0) {
         return null;
       }
       return status.value;
@@ -364,4 +393,3 @@ typedef _WinHttpCloseHandleNative = Int32 Function(Pointer<Void>);
 typedef _WinHttpCloseHandleDart = int Function(Pointer<Void>);
 typedef _GetLastErrorNative = Uint32 Function();
 typedef _GetLastErrorDart = int Function();
-
